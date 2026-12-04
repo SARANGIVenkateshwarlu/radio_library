@@ -386,13 +386,15 @@ pitch-preserving ffmpeg `atempo`, cached under `metadata/speed/`), PDF download,
 and review-status editing.
 
 **🎧 Karaoke follow** sub-tab — pick a saved recording and play it in a
-self-contained player that highlights the **active Cantonese character, its
-Jyutping syllable and the English line** as the audio plays, auto-scrolling to
-keep up (click any line to seek; 0.5×–1.5× speed; Follow toggle). Character
-timing is interpolated inside each ASR segment (one syllable per character), so
-no extra ASR pass is needed; audio is a cached 64 kbps mono preview under
-`metadata/player/` embedded in the page (Streamlit's `st.audio` cannot report
-playback time). Logic in `app/karaoke.py`.
+self-contained player that highlights each **short phrase (default 3 syllables,
+adjustable 1–4, grouped on dictionary word boundaries)** across the
+**Cantonese characters, Jyutping syllables and English words** as the audio
+plays, auto-scrolling to keep up (click any phrase to seek; 0.5×–1.5× speed;
+Follow toggle). Character timing is interpolated
+inside each ASR segment (one syllable per character), so no extra ASR pass is
+needed; audio is a cached 64 kbps mono preview under `metadata/player/` embedded
+in the page (Streamlit's `st.audio` cannot report playback time). Logic in
+`app/karaoke.py`.
 
 ### Pronunciations (🗣️ tab)
 

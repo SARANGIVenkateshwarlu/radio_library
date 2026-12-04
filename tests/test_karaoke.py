@@ -41,10 +41,66 @@ def test_player_structure() -> None:
     assert html.count('class="block"') == 1  # both segments are in block 1
 
 
+def test_phrase_group_ranges() -> None:
+    assert karaoke._group_ranges(0, 3) == []
+    assert karaoke._group_ranges(3, 3) == [[0, 1, 2]]
+    assert karaoke._group_ranges(5, 3) == [[0, 1, 2], [3, 4]]
+    # a trailing single character joins the previous group
+    assert karaoke._group_ranges(4, 3) == [[0, 1, 2, 3]]
+    assert karaoke._group_ranges(7, 3) == [[0, 1, 2], [3, 4, 5, 6]]
+    assert karaoke._group_ranges(3, 1) == [[0], [1], [2]]
+
+
+def test_phrase_groups_in_html() -> None:
+    counts = [len(re.findall(r"[\u3400-\u9fff]", s["corrected"]))
+              for s in SEGMENTS]
+    for chunk, expected in ((1, sum(counts)),
+                            (2, 3 + 2),   # word-aware groups
+                            (3, 2 + 1),
+                            (4, 2 + 1)):
+        html = karaoke.build_player(SEGMENTS, b"\x00", chunk=chunk)
+        keys = set(re.findall(r'data-r="(\d+)" data-g="(\d+)"', html))
+        assert len(keys) == expected, (chunk, len(keys), expected, keys)
+        # phrase-level: every span in a group shares the group's time window
+        wins = {}
+        for r, g, t0, t1 in re.findall(
+                r'data-r="(\d+)" data-g="(\d+)" data-t0="([\d.]+)" '
+                r'data-t1="([\d.]+)"', html):
+            wins.setdefault((r, g), set()).add((t0, t1))
+        assert all(len(v) == 1 for v in wins.values()), wins
+
+
+def test_english_words_are_grouped() -> None:
+    html = karaoke.build_player(SEGMENTS, b"\x00", chunk=3)
+    n_words = sum(len(s["english"].split()) for s in SEGMENTS)
+    assert html.count('class="e"') == n_words
+    assert "stopPropagation" in html  # click a phrase to seek
+
+
+def test_word_aware_groups() -> None:
+    assert karaoke._word_groups("你剛才提到", 3) == [[0, 1, 2], [3, 4]]
+    assert karaoke._word_groups("我們食飯", 3) == [[0, 1], [2, 3]]
+    # a trailing single-character word joins the previous phrase
+    assert karaoke._word_groups("今日天氣好好", 3) == [[0, 1], [2, 3, 4, 5]]
+
+
+def test_syllables_align_across_punctuation() -> None:
+    seg = [{"block": 0, "start": 0.0, "end": 4.0, "corrected": "我，你",
+            "jyutping": "ngo5 ， nei5", "english": "me, you"}]
+    html = karaoke.build_player(seg, b"\x00", chunk=1)
+    pairs = re.findall(
+        r'<span class="s" data-r="\d+" data-g="(\d+)"[^>]*>([^<]+)</span>',
+        html)
+    got = {syl: int(g) for g, syl in pairs}
+    assert got == {"ngo5": 0, "nei5": 1}, got
+    assert '<span class="s">，</span>' in html
+
+
 def test_timings_are_monotonic_and_inside_segments() -> None:
-    html = karaoke.build_player(SEGMENTS, b"\x00")
-    pairs = [(float(a), float(b)) for a, b in
-             re.findall(r'data-t0="([\d.]+)" data-t1="([\d.]+)"', html)]
+    html = karaoke.build_player(SEGMENTS, b"\x00", chunk=1)
+    pairs = [(float(a), float(b)) for a, b in re.findall(
+        r'<span class="c" data-r="\d+" data-g="\d+" data-t0="([\d.]+)" '
+        r'data-t1="([\d.]+)"', html)]
     counts = [len(re.findall(r"[\u3400-\u9fff]", s["corrected"]))
               for s in SEGMENTS]
     assert len(pairs) == sum(counts), (len(pairs), counts)
@@ -93,7 +149,12 @@ def test_preview_audio_caches(tmp_path: Path | None = None) -> None:
 def main() -> int:
     tests = [
         test_timings,
+        test_phrase_group_ranges,
+        test_word_aware_groups,
         test_player_structure,
+        test_phrase_groups_in_html,
+        test_english_words_are_grouped,
+        test_syllables_align_across_punctuation,
         test_timings_are_monotonic_and_inside_segments,
         test_user_text_is_escaped,
         test_hide_english_and_empty_audio,

@@ -324,8 +324,10 @@ The 📚 **Library** tab lists saved recordings. Each one expands to the grouped
 transcript plus a **🔊 playback control with speed settings** (0.5x / 0.75x /
 1x / 1.5x / 2x — pitch-preserving, cached), a PDF download, and review-status
 editing. A **🎧 Karaoke follow** sub-tab plays a selected recording while
-highlighting and auto-scrolling the active **character, Jyutping syllable and
-English line** (click a line to seek, 0.5×–1.5× speed); see `app/karaoke.py`.
+highlighting and auto-scrolling each **short phrase** (default **3 syllables**,
+adjustable 1–4, grouped on word boundaries) across the **characters, Jyutping
+syllables and English words** (click a phrase to seek, 0.5×–1.5× speed); see
+`app/karaoke.py`.
 
 ### Pronunciations
 

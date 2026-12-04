@@ -186,14 +186,14 @@ def show_segments(segments):
 
 @st.cache_data(show_spinner=False, max_entries=4)
 def _karaoke_html(recording_id: str, audio_file: str, segments_json: str,
-                  show_english: bool) -> str:
+                  show_english: bool, chunk: int) -> str:
     """Cached karaoke player HTML (small mono preview + timed transcript)."""
     segs = json.loads(segments_json or "[]")
     audio = karaoke.preview_audio(recording_id, audio_file)
     if audio is None:
         return ""
     return karaoke.build_player(segs, audio, show_english=show_english,
-                                title=recording_id)
+                                chunk=chunk, title=recording_id)
 
 
 with tab_sched:
@@ -480,12 +480,13 @@ with tab_library:
     with karaoke_view:
         st.subheader("🎧 Karaoke follow mode")
         st.markdown(
-            "Play a saved recording and **follow the transcript**: the active "
-            "Cantonese character, its Jyutping syllable and the English line "
-            "highlight as the audio plays, and the view scrolls with it. Click "
-            "any line to jump there, and slow the playback down if the voice is "
-            "fast. Plain transcript, PDF and review status are in the "
-            "**📚 Saved recordings** tab."
+            "Play a saved recording and **follow the transcript**: each short "
+            "phrase (default **3 syllables**, adjustable 1–4) highlights "
+            "together with its Cantonese characters, Jyutping syllables and "
+            "English words, and the view scrolls with it. Click any phrase to "
+            "jump there, and slow the playback down if the voice is fast. Plain "
+            "transcript, PDF and review status are in the **📚 Saved "
+            "recordings** tab."
         )
         recs = library.list_recordings()
         if not recs:
@@ -498,14 +499,19 @@ with tab_library:
             if not segs:
                 st.warning("This recording has no transcript to follow.")
             else:
-                kc1, kc2 = st.columns([1, 3])
-                show_english = kc1.toggle("Show English 顯示英文", value=True,
+                kc1, kc2, kc3 = st.columns([1, 1, 2])
+                chunk = kc1.selectbox(
+                    "Phrase size 每組字數", [1, 2, 3, 4], index=2,
+                    format_func=lambda n: ("1 (every syllable)" if n == 1
+                                           else f"{n} syllables"),
+                    key=f"karaoke_chunk_{rid}")
+                show_english = kc2.toggle("Show English 顯示英文", value=True,
                                           key=f"karaoke_en_{rid}")
-                kc2.caption(f"🎧 `{rec['audio_file']}` · click a line to seek · "
+                kc3.caption(f"🎧 `{rec['audio_file']}` · click a phrase to seek · "
                             f"speed control in the player")
                 player = _karaoke_html(rid, rec["audio_file"] or "",
                                        rec["transcript_json"] or "",
-                                       show_english)
+                                       show_english, chunk)
                 if player:
                     if hasattr(st, "iframe"):  # Streamlit >= 1.56
                         st.iframe(player, height=580)

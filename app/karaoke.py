@@ -5,10 +5,14 @@ highlighting needs a self-contained HTML component: an ``<audio>`` element, the
 timed transcript and a little JS that moves the highlight — one component per
 recording, no server endpoint.
 
-Timing: each ASR segment already carries ``start``/``end``. Cantonese has one
-syllable per character, so character (and therefore Jyutping-syllable) times are
-interpolated evenly inside the segment. That needs no extra ASR pass and is
-stable enough to follow normal speech. Playback speed uses the browser's
+Highlighting is **phrase-level**: each ASR segment is split into short groups of
+2–4 syllables (one syllable per Chinese character), and the group's characters,
+Jyutping syllables and English words light up together, so the learner sees a
+small meaningful chunk instead of a single fast-moving syllable.
+
+Timing: each segment already carries ``start``/``end``; character times are
+interpolated evenly inside the segment, and a phrase spans its first to last
+character. No extra ASR pass is needed. Playback speed uses the browser's
 ``playbackRate`` (pitch preserved).
 """
 from __future__ import annotations
@@ -23,6 +27,7 @@ from . import config
 
 PREVIEW_DIR = config.METADATA_DIR / "player"
 _CJK = re.compile(r"[\u3400-\u9fff]")
+_SYL = re.compile(r"^[a-z]+[1-6]$")
 
 
 def preview_audio(recording_id: str, audio_file: str | None,
@@ -61,7 +66,65 @@ def _timings(start: float, end: float, n: int) -> list[tuple[float, float]]:
     return [(start + span * i / n, start + span * (i + 1) / n) for i in range(n)]
 
 
-def _segment_rows(segments: list[dict]) -> str:
+def _group_ranges(n: int, size: int) -> list[list[int]]:
+    """Split ``n`` characters into contiguous phrase groups of ~``size``.
+
+    A trailing one-character group is merged into the previous group so the
+    learner never tracks a lone syllable.
+    """
+    if n <= 0:
+        return []
+    size = max(1, int(size))
+    groups = [list(range(i, min(i + size, n))) for i in range(0, n, size)]
+    if size > 1 and len(groups) > 1 and len(groups[-1]) == 1:
+        groups[-2].extend(groups.pop())
+    return groups
+
+
+def _word_groups(text: str, size: int) -> list[list[int]] | None:
+    """Group **whole words** (dictionary segmentation) into short phrases.
+
+    Keeps phrase boundaries on word edges (對比 / 而家 / 政府好) instead of
+    cutting mid-word. Returns ``None`` when segmentation is unavailable or does
+    not line up with the characters, so the caller falls back to fixed groups.
+    """
+    total = len(_CJK.findall(text))
+    if total == 0 or size <= 0:
+        return None
+    try:
+        import pycantonese
+
+        words = pycantonese.segment(text)
+    except Exception:
+        return None
+
+    spans, idx = [], 0
+    for word in words:
+        n = len(_CJK.findall(word))
+        if n:
+            spans.append((idx, idx + n - 1))
+            idx += n
+    if idx != total:
+        return None
+
+    groups: list[list[int]] = []
+    cur: list[int] | None = None
+    for a, b in spans:
+        if cur is None:
+            cur = [a, b]
+        elif (cur[1] - cur[0] + 1) + (b - a + 1) <= size:
+            cur[1] = b
+        else:
+            groups.append(list(range(cur[0], cur[1] + 1)))
+            cur = [a, b]
+    if cur is not None:
+        groups.append(list(range(cur[0], cur[1] + 1)))
+    if len(groups) > 1 and len(groups[-1]) == 1:
+        groups[-2].extend(groups.pop())
+    return groups
+
+
+def _segment_rows(segments: list[dict], chunk: int) -> str:
     out: list[str] = []
     last_block = None
     for ri, s in enumerate(segments):
@@ -79,40 +142,81 @@ def _segment_rows(segments: list[dict]) -> str:
 
         chars = _CJK.findall(text)
         times = _timings(start, end, len(chars))
+        groups = None if chunk <= 1 else _word_groups(text, chunk)
+        if groups is None:
+            groups = _group_ranges(len(chars), chunk)
+        spans = [(times[g[0]][0], times[g[-1]][1]) for g in groups] \
+            or [(start, end)]
+        char_group: dict[int, int] = {}
+        for gi, g in enumerate(groups):
+            for ci in g:
+                char_group[ci] = gi
+
+        def attrs(gi: int) -> str:
+            if gi < 0 or gi >= len(spans):
+                return ""
+            t0, t1 = spans[gi]
+            return (f' data-r="{ri}" data-g="{gi}" '
+                    f'data-t0="{t0:.3f}" data-t1="{t1:.3f}"')
+
         zh_parts, ci = [], 0
         for ch in text:
             esc = html.escape(ch)
             if _CJK.match(ch):
-                t0, t1 = times[ci]
-                zh_parts.append(
-                    f'<span class="c" data-r="{ri}" data-u="{ci}" '
-                    f'data-t0="{t0:.3f}" data-t1="{t1:.3f}">{esc}</span>')
+                zh_parts.append(f'<span class="c"{attrs(char_group.get(ci, 0))}>'
+                                f'{esc}</span>')
                 ci += 1
+            elif groups:
+                gi = char_group.get(ci - 1, 0)
+                zh_parts.append(f'<span class="x"{attrs(gi)}>{esc}</span>')
             else:
                 zh_parts.append(f'<span class="x">{esc}</span>')
 
         sylls = jyut.split()
+        # Align real Jyutping syllables to Chinese characters in order; the
+        # jyutping string also contains punctuation/〔?〕/Latin tokens, which
+        # must not shift the mapping.
+        valid = [j for j, syl in enumerate(sylls) if _SYL.match(syl)]
+        syl_char = {j: k for k, j in enumerate(valid) if k < len(chars)}
         syl_parts = []
         for j, syl in enumerate(sylls):
-            u = min(len(chars) - 1, int(j * len(chars) / len(sylls))) \
-                if chars and sylls else 0
-            syl_parts.append(
-                f'<span class="s" data-r="{ri}" data-u="{u}">'
-                f'{html.escape(syl)}</span>')
+            gi = None
+            if chars and groups and j in syl_char:
+                gi = char_group.get(syl_char[j], 0)
+            elif not chars:
+                gi = 0
+            attrs_s = ""
+            if gi is not None:
+                t0, t1 = spans[gi]
+                attrs_s = (f' data-r="{ri}" data-g="{gi}" '
+                           f'data-t0="{t0:.3f}" data-t1="{t1:.3f}"')
+            syl_parts.append(f'<span class="s"{attrs_s}>{html.escape(syl)}</span>')
+
+        words = english.split()
+        en_parts = []
+        ngroups = max(1, len(groups))
+        for wi, word in enumerate(words):
+            gi = min(ngroups - 1, int(wi * ngroups / len(words))) if words else 0
+            en_parts.append(f'<span class="e"{attrs(gi)}>{html.escape(word)}</span>')
 
         out.append(
             f'<div class="row" data-start="{start:.3f}" data-end="{end:.3f}">'
             f'<div class="zh">{"".join(zh_parts)}</div>'
             f'<div class="jy">{" ".join(syl_parts)}</div>'
-            f'<div class="en">{html.escape(english)}</div>'
+            f'<div class="en">{" ".join(en_parts)}</div>'
             f'</div>')
     return "\n".join(out)
 
 
 def build_player(segments: list[dict], audio_bytes: bytes | None,
-                 *, show_english: bool = True, title: str = "") -> str:
-    """Return a self-contained karaoke player (HTML + CSS + JS)."""
-    rows = _segment_rows(segments or [])
+                 *, show_english: bool = True, chunk: int = 3,
+                 title: str = "") -> str:
+    """Return a self-contained karaoke player (HTML + CSS + JS).
+
+    ``chunk`` is the target number of syllables per highlighted phrase
+    (1 = every syllable, 3–4 = short phrases).
+    """
+    rows = _segment_rows(segments or [], chunk)
     b64 = base64.b64encode(audio_bytes or b"").decode("ascii")
     body_class = "" if show_english else "no-en"
     safe_title = html.escape(title)
@@ -156,10 +260,9 @@ def build_player(segments: list[dict], audio_bytes: bytes | None,
   .jy {{ font-family: ui-monospace, Consolas, "Noto Sans Mono", monospace;
          font-size:14px; line-height:1.8; color:var(--accent); }}
   .en {{ font-size:14px; line-height:1.65; color:#57534e; }}
-  .c, .s {{ border-radius:4px; padding:0 1px; transition:background .08s,
-            color .08s; }}
-  .c.on {{ background:var(--accent); color:#fff; }}
-  .s.on {{ background:var(--accent); color:#fff; }}
+  .c, .s, .x, .e {{ border-radius:4px; padding:0 1px;
+                    transition:background .08s, color .08s; cursor:pointer; }}
+  .c.on, .s.on, .x.on, .e.on {{ background:var(--accent); color:#fff; }}
   .x {{ white-space:pre-wrap; }}
   body.no-en .row {{ grid-template-columns:1.1fr 1.5fr; }}
   body.no-en .en {{ display:none; }}
@@ -190,12 +293,20 @@ def build_player(segments: list[dict], audio_bytes: bytes | None,
   const rate = document.getElementById('rate');
   const follow = document.getElementById('follow');
   const rows = Array.from(document.querySelectorAll('.row'));
-  const sylMap = new Map(Array.from(document.querySelectorAll('.s'))
-    .map(el => [el.dataset.r + ':' + el.dataset.u, el]));
-  const idx = Array.from(document.querySelectorAll('.c'))
-    .map(el => ({{ el, t0: +el.dataset.t0, t1: +el.dataset.t1,
-                 r: +el.dataset.r, u: +el.dataset.u }}))
-    .sort((a, b) => a.t0 - b.t0);
+  const groups = new Map();
+  document.querySelectorAll('.c, .x, .s, .e').forEach(function (el) {{
+    const key = el.dataset.r + ':' + el.dataset.g;
+    let g = groups.get(key);
+    if (!g) {{
+      g = {{ els: [], t0: +el.dataset.t0 || 0, t1: +el.dataset.t1 || 0,
+             r: +el.dataset.r }};
+      groups.set(key, g);
+    }}
+    g.els.push(el);
+  }});
+  const glist = Array.from(groups.values()).sort(function (a, b) {{
+    return a.t0 - b.t0;
+  }});
   let activeRow = null, activeEls = [], lastScroll = 0;
 
   function fmt(t) {{
@@ -204,44 +315,44 @@ def build_player(segments: list[dict], audio_bytes: bytes | None,
     return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
   }}
   function find(t) {{
-    let lo = 0, hi = idx.length - 1, ans = -1;
+    let lo = 0, hi = glist.length - 1, ans = -1;
     while (lo <= hi) {{
       const m = (lo + hi) >> 1;
-      if (idx[m].t0 <= t) {{ ans = m; lo = m + 1; }} else hi = m - 1;
+      if (glist[m].t0 <= t) {{ ans = m; lo = m + 1; }} else hi = m - 1;
     }}
     return ans;
   }}
   function setActive(i) {{
-    activeEls.forEach(el => el.classList.remove('on'));
+    activeEls.forEach(function (el) {{ el.classList.remove('on'); }});
     activeEls = [];
     if (i < 0) {{
       if (activeRow) activeRow.classList.remove('active');
       activeRow = null;
       return;
     }}
-    const u = idx[i];
-    u.el.classList.add('on');
-    activeEls.push(u.el);
-    const sy = sylMap.get(u.r + ':' + u.u);
-    if (sy) {{ sy.classList.add('on'); activeEls.push(sy); }}
-    const row = rows[u.r];
+    const g = glist[i];
+    g.els.forEach(function (el) {{
+      el.classList.add('on');
+      activeEls.push(el);
+    }});
+    const row = rows[g.r];
     if (row && row !== activeRow) {{
       if (activeRow) activeRow.classList.remove('active');
       row.classList.add('active');
       activeRow = row;
-      lastScroll = 0;   // new line: allow an immediate scroll
+      lastScroll = 0;  // new line: allow an immediate scroll
     }}
     if (follow.checked) {{
-      // keep the active character in view; throttle so smooth scrolling can
-      // settle instead of being restarted by every timeupdate
       const now = performance.now();
       if (now - lastScroll > 700) {{
-        const r = u.el.getBoundingClientRect();
+        const anchor = g.els.find(function (el) {{
+          return el.classList.contains('c');
+        }}) || g.els[0];
+        const r = anchor.getBoundingClientRect();
         const b = box.getBoundingClientRect();
         if (r.top < b.top + 12 || r.bottom > b.bottom - 24) {{
           lastScroll = now;
           const delta = (r.top - b.top) - box.clientHeight * 0.35;
-          // instant for a big jump (seek), smooth for small follow steps
           const behavior = Math.abs(delta) > box.clientHeight * 1.5
             ? 'auto' : 'smooth';
           box.scrollTo({{ top: box.scrollTop + delta, behavior: behavior }});
@@ -265,6 +376,13 @@ def build_player(segments: list[dict], audio_bytes: bytes | None,
   }});
   rate.addEventListener('change', function () {{
     au.playbackRate = parseFloat(rate.value);
+  }});
+  document.querySelectorAll('.c, .x, .s, .e').forEach(function (el) {{
+    el.addEventListener('click', function (ev) {{
+      ev.stopPropagation();
+      const g = groups.get(el.dataset.r + ':' + el.dataset.g);
+      if (g) {{ au.currentTime = g.t0; au.play(); }}
+    }});
   }});
   rows.forEach(function (row) {{
     row.addEventListener('click', function () {{
