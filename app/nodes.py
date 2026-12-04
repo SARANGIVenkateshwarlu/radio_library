@@ -141,7 +141,29 @@ def translate(state: RadioState) -> dict:
 
     with ThreadPoolExecutor(max_workers=_llm_workers()) as ex:
         segs = list(ex.map(_one, enumerate(state["segments"])))
-    return {"segments": segs}
+    return {"segments": _dedupe_vocab(segs)}
+
+
+def _dedupe_vocab(segments: list[dict]) -> list[dict]:
+    """Drop repeated (and pronoun) vocabulary phrases **across** segments.
+
+    ``_one`` only dedupes inside one segment, so the same phrase extracted from
+    two different segments used to survive twice in a transcript.
+    """
+    seen: set[str] = set()
+    out = []
+    for s in segments:
+        vocab = []
+        for v in s.get("vocabulary") or []:
+            word = (v.get("word") or "").strip()
+            if not word or is_pronoun(word) or word in seen:
+                continue
+            seen.add(word)
+            vocab.append(v)
+        s = dict(s)
+        s["vocabulary"] = vocab
+        out.append(s)
+    return out
 
 
 def validate_output(state: RadioState) -> dict:
