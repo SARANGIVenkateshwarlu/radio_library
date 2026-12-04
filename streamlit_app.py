@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -23,6 +24,7 @@ from app import (  # noqa: E402
     cantonese_teacher,
     cleanup,
     config,
+    karaoke,
     library,
     phrases,
     pronunciation,
@@ -180,6 +182,18 @@ def show_segments(segments):
              "Meaning": v.get("meaning", "")}
             for v in vocab
         ])
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _karaoke_html(recording_id: str, audio_file: str, segments_json: str,
+                  show_english: bool) -> str:
+    """Cached karaoke player HTML (small mono preview + timed transcript)."""
+    segs = json.loads(segments_json or "[]")
+    audio = karaoke.preview_audio(recording_id, audio_file)
+    if audio is None:
+        return ""
+    return karaoke.build_player(segs, audio, show_english=show_english,
+                                title=recording_id)
 
 
 with tab_sched:
@@ -418,47 +432,87 @@ with tab_process:
                     st.rerun()
 
 with tab_library:
-    st.subheader("Saved recordings")
-    records = library.list_recordings()
-    if not records:
-        st.info("Library is empty — process a recording first.")
-    else:
-        for rec in records:
-            label = f"**{rec['recording_id']}** — {rec['station']} · {rec['recorded_at']} · {rec['review_status']}"
-            with st.expander(label):
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Duration", f"{(rec['duration_seconds'] or 0)//60} min")
-                c2.write(f"🎧 `{rec['audio_file']}`")
-                c3.write(f"📄 `{rec['pdf_file']}`")
+    lib_view, karaoke_view = st.tabs(["📚 Saved recordings", "🎧 Karaoke follow"])
 
-                st.markdown("**🔊 Play recording**")
-                pc1, pc2 = st.columns([1, 3])
-                speed = pc1.selectbox(
-                    "Speed", [0.5, 0.75, 1.0, 1.5, 2.0], index=2,
-                    format_func=lambda x: f"{x:g}x",
-                    key=f"speed_{rec['recording_id']}",
-                )
-                audio_bytes = audio_util.speed_adjusted(rec["audio_file"], speed)
-                if audio_bytes:
-                    pc2.audio(audio_bytes, format="audio/mpeg")
+    with lib_view:
+        st.subheader("Saved recordings")
+        records = library.list_recordings()
+        if not records:
+            st.info("Library is empty — process a recording first.")
+        else:
+            for rec in records:
+                label = f"**{rec['recording_id']}** — {rec['station']} · {rec['recorded_at']} · {rec['review_status']}"
+                with st.expander(label):
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Duration", f"{(rec['duration_seconds'] or 0)//60} min")
+                    c2.write(f"🎧 `{rec['audio_file']}`")
+                    c3.write(f"📄 `{rec['pdf_file']}`")
+
+                    st.markdown("**🔊 Play recording**")
+                    pc1, pc2 = st.columns([1, 3])
+                    speed = pc1.selectbox(
+                        "Speed", [0.5, 0.75, 1.0, 1.5, 2.0], index=2,
+                        format_func=lambda x: f"{x:g}x",
+                        key=f"speed_{rec['recording_id']}",
+                    )
+                    audio_bytes = audio_util.speed_adjusted(rec["audio_file"], speed)
+                    if audio_bytes:
+                        pc2.audio(audio_bytes, format="audio/mpeg")
+                    else:
+                        pc2.caption("Audio file not found.")
+
+                    segs = json.loads(rec["transcript_json"] or "[]")
+                    show_segments(segs)
+                    st.selectbox(
+                        "Review status",
+                        ["unreviewed", "partially_reviewed", "verified"],
+                        index=["unreviewed", "partially_reviewed", "verified"].index(rec["review_status"]),
+                        key=f"status_{rec['recording_id']}",
+                        on_change=set_review_status,
+                        args=(rec["recording_id"],),
+                    )
+                    pdf = Path(rec["pdf_file"] or "")
+                    if pdf.exists():
+                        st.download_button("⬇️ Download PDF", pdf.read_bytes(),
+                                           file_name=pdf.name, mime="application/pdf",
+                                           key=f"dl_{rec['recording_id']}")
+
+    with karaoke_view:
+        st.subheader("🎧 Karaoke follow mode")
+        st.markdown(
+            "Play a saved recording and **follow the transcript**: the active "
+            "Cantonese character, its Jyutping syllable and the English line "
+            "highlight as the audio plays, and the view scrolls with it. Click "
+            "any line to jump there, and slow the playback down if the voice is "
+            "fast. Plain transcript, PDF and review status are in the "
+            "**📚 Saved recordings** tab."
+        )
+        recs = library.list_recordings()
+        if not recs:
+            st.info("Library is empty — process a recording first.")
+        else:
+            ids = [r["recording_id"] for r in recs]
+            rid = st.selectbox("Recording 錄音", ids, key="karaoke_recording")
+            rec = next(r for r in recs if r["recording_id"] == rid)
+            segs = json.loads(rec["transcript_json"] or "[]")
+            if not segs:
+                st.warning("This recording has no transcript to follow.")
+            else:
+                kc1, kc2 = st.columns([1, 3])
+                show_english = kc1.toggle("Show English 顯示英文", value=True,
+                                          key=f"karaoke_en_{rid}")
+                kc2.caption(f"🎧 `{rec['audio_file']}` · click a line to seek · "
+                            f"speed control in the player")
+                player = _karaoke_html(rid, rec["audio_file"] or "",
+                                       rec["transcript_json"] or "",
+                                       show_english)
+                if player:
+                    if hasattr(st, "iframe"):  # Streamlit >= 1.56
+                        st.iframe(player, height=580)
+                    else:  # older Streamlit
+                        components.html(player, height=580, scrolling=False)
                 else:
-                    pc2.caption("Audio file not found.")
-
-                segs = json.loads(rec["transcript_json"] or "[]")
-                show_segments(segs)
-                st.selectbox(
-                    "Review status",
-                    ["unreviewed", "partially_reviewed", "verified"],
-                    index=["unreviewed", "partially_reviewed", "verified"].index(rec["review_status"]),
-                    key=f"status_{rec['recording_id']}",
-                    on_change=set_review_status,
-                    args=(rec["recording_id"],),
-                )
-                pdf = Path(rec["pdf_file"] or "")
-                if pdf.exists():
-                    st.download_button("⬇️ Download PDF", pdf.read_bytes(),
-                                       file_name=pdf.name, mime="application/pdf",
-                                       key=f"dl_{rec['recording_id']}")
+                    st.error("Audio file not found — cannot build the player.")
 
 
 def _show_score(state):

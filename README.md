@@ -323,7 +323,9 @@ Progress is stored locally in `metadata/` (git-ignored).
 The 📚 **Library** tab lists saved recordings. Each one expands to the grouped
 transcript plus a **🔊 playback control with speed settings** (0.5x / 0.75x /
 1x / 1.5x / 2x — pitch-preserving, cached), a PDF download, and review-status
-editing.
+editing. A **🎧 Karaoke follow** sub-tab plays a selected recording while
+highlighting and auto-scrolling the active **character, Jyutping syllable and
+English line** (click a line to seek, 0.5×–1.5× speed); see `app/karaoke.py`.
 
 ### Pronunciations
 
